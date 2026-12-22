@@ -21,7 +21,10 @@ token, link, hf_token = os.environ.get("CIVITAI_TOKEN", ""), os.environ["CIVITAI
 def fail(msg): sys.exit("ERROR: " + msg)
 def download(url, dest, sha, name, headers={}):
     h = hashlib.sha256()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "cobaltpear", **headers}), timeout=600) as r, open(dest, "wb") as out:
+    try: r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "cobaltpear", **headers}), timeout=600)
+    except urllib.error.HTTPError as e:
+        fail(f"the download of {name} was refused ({e.code})" + (" — the version is probably in Early Access, or its page asks you to accept or buy it first; open the page while logged in with the account of your token" if e.code in (401, 403) else ""))
+    with r, open(dest, "wb") as out:
         while chunk := r.read(1 << 22): h.update(chunk); out.write(chunk)
     if sha and h.hexdigest() != sha: fail(f"{name} does not match its SHA-256 — try the build again")
     print("SHA-256 OK" if sha else "No SHA-256 listed for this file — not checked")
@@ -50,10 +53,21 @@ if hf:
     json.dump({"repo": repo, "name": repo.split("/")[-1], "file": f["rfilename"], "base": "Anima"}, open("/comfyui/models/diffusion_models/model.json", "w"))
     sys.exit(0)
 if not token or token.startswith("PASTE_"): fail("put your Civitai token in civitai.env (or at the top of the Dockerfile)")
-# a model file ComfyUI loads as is: .safetensors, not NF4 / NVFP4 / INT8 (those need extra nodes)
+# a model file the worker loads: .safetensors (full precision, FP8, INT8 or NVFP4 — ComfyUI v0.43 loads them as they are) or .gguf (the ComfyUI-GGUF node)
+def gguf(f): return f.get("metadata", {}).get("format") == "GGUF" or f["name"].lower().endswith(".gguf")
 def usable(v):
-    return [f for f in v.get("files", []) if f.get("type") in ("Model", "Diffusion Model") and f.get("metadata", {}).get("format") == "SafeTensor"
-            and f.get("metadata", {}).get("fp") not in ("nf4", "int8") and not re.search(r"nvfp4|nf4|int8|convrot", f["name"], re.I)]
+    return [f for f in v.get("files", []) if f.get("type") in ("Model", "Diffusion Model")
+            and (gguf(f) or f.get("metadata", {}).get("format") == "SafeTensor" and f["name"].lower().endswith(".safetensors"))
+            and not nf4(f)]
+def nf4(f):  # bitsandbytes NF4 needs a node no Anima model uses yet; no Anima NF4 file exists to test one with
+    return f.get("metadata", {}).get("fp") == "nf4" or bool(re.search(r"(^|[^v])nf4", f["name"], re.I))
+def nvfp4(f): return f.get("metadata", {}).get("fp") == "nvfp4" or "nvfp4" in f["name"].lower()
+def rank(f):  # a plain file first (BF16, FP16 or FP8 — the smallest: faster to build), then INT8, then GGUF (its largest = best quality), NVFP4 only when that is all there is; then the smallest
+    fp, name = f.get("metadata", {}).get("fp") or "", f["name"].lower()
+    if nvfp4(f): return (3, f.get("sizeKB", 0))
+    if gguf(f): return (2, -f.get("sizeKB", 0))
+    if fp == "int8" or re.search(r"int8|convrot", name): return (1, f.get("sizeKB", 0))
+    return (0, f.get("sizeKB", 0))
 def get(path):
     req = urllib.request.Request("https://civitai.com/api/v1/" + path, headers={"Authorization": "Bearer " + token, "User-Agent": "cobaltpear"})
     try: return json.load(urllib.request.urlopen(req, timeout=60))
@@ -70,15 +84,18 @@ print(f"Civitai: {version.get('model', {}).get('name')} — {version.get('name')
 if kind != "Checkpoint": fail(f"this is a {kind}, not a Checkpoint")
 if base != 'Anima': fail(f"this is a {base} model — this worker takes Anima models (base model Anima on Civitai)")
 files = usable(version)
-if not files: fail("no .safetensors model file in this version that plain ComfyUI can load (GGUF, NF4, NVFP4 and INT8 files are not taken) — pick another version")
-f = min(files, key=lambda f: f.get("sizeKB", 0))  # the smallest full model file: faster to build
+if not files: fail("this version has no model file the worker loads (.safetensors or .gguf; NF4 is not taken yet) — pick another version")
+f = min(files, key=rank)
+if gguf(f): dest = "/comfyui/models/diffusion_models/model.gguf"
+if nvfp4(f): print("WARNING: this version has only an NVFP4 file. It makes good pictures only on an RTX 50-series or B200-class GPU (Blackwell) — on older GPUs the picture comes out blurred and smeared. Tick a Blackwell GPU for this endpoint, or pick a version with another file.")
 print(f"Downloading {f['name']} ({f.get('sizeKB', 0) / 1e6:.1f} GB)")
 download(f["downloadUrl"] + ("&" if "?" in f["downloadUrl"] else "?") + "token=" + token, dest, f.get("hashes", {}).get("SHA256", "").lower(), f["name"])
 json.dump({"version": version["id"], "name": version.get("model", {}).get("name"), "file": f["name"], "base": base}, open("/comfyui/models/diffusion_models/model.json", "w"))
 def local_keys(p):
     with open(p, "rb") as fh: n = struct.unpack("<Q", fh.read(8))[0]; return list(json.loads(fh.read(n)))
-keys = local_keys(dest)
-if not any("llm_adapter." in k for k in keys): fail(f"{f['name']} is not an Anima model inside, though Civitai lists it as {base} — pick another version")
+if not gguf(f):  # a GGUF file is checked after ComfyUI-GGUF is installed (below)
+    keys = local_keys(dest)
+    if not any("llm_adapter." in k for k in keys): fail(f"{f['name']} is not an Anima model inside, though Civitai lists it as {base} — pick another version")
 PY
 
 # the text encoder and VAE every Anima model uses, pinned by SHA-256
@@ -95,9 +112,20 @@ file /comfyui/models/vae/qwen_image_vae.safetensors \
   "https://huggingface.co/circlestone-labs/Anima/resolve/f973fc41ec7545364ac9776c2440285f43ff2a30/split_files/vae/qwen_image_vae.safetensors" \
   a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f
 
-# Anima needs a newer ComfyUI than the base image has
+# Anima needs a newer ComfyUI than the base image has (INT8 files load natively)
 cd /comfyui
-git fetch --depth 1 https://github.com/Comfy-Org/ComfyUI.git tag v0.39.0
-git checkout -f v0.39.0
+git fetch --depth 1 https://github.com/Comfy-Org/ComfyUI.git tag v0.43.1
+git checkout -f v0.43.1
 uv pip install --python /opt/venv/bin/python -r requirements.txt "transformers>=4.50.3,<5" "huggingface-hub<1.0"
+# GGUF models load with the ComfyUI-GGUF node (pinned); the worker swaps it in when the model is model.gguf
+git clone -q https://github.com/city96/ComfyUI-GGUF.git custom_nodes/ComfyUI-GGUF
+git -C custom_nodes/ComfyUI-GGUF checkout -q 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+uv pip install --python /opt/venv/bin/python -r custom_nodes/ComfyUI-GGUF/requirements.txt
+if [ -f /comfyui/models/diffusion_models/model.gguf ]; then
+  /opt/venv/bin/python -c "
+import sys, gguf
+names = [t.name for t in gguf.GGUFReader('/comfyui/models/diffusion_models/model.gguf').tensors]
+any('llm_adapter.' in n for n in names) or sys.exit('ERROR: this GGUF file is not an Anima model inside — pick another version')
+print('GGUF: an Anima model,', len(names), 'tensors')"
+fi
 timeout 300 /opt/venv/bin/python main.py --quick-test-for-ci --cpu

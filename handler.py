@@ -306,6 +306,18 @@ def not_built(missing):
 
 # A LoraLoaderModelOnly per LoRA goes right after each model loader (LoraLoader when a text encoder is there too),
 # and whatever read the loader reads the last LoRA instead — the same as Cobalt Pear does for a request's LoRAs.
+GGUF_MODEL = "/comfyui/models/diffusion_models/model.gguf"
+
+
+def use_gguf_model(wf):
+    """The model came as a GGUF file (build.sh saves it as model.gguf): load it with the ComfyUI-GGUF node instead of UNETLoader."""
+    if not os.path.exists(GGUF_MODEL):
+        return
+    for n in wf.values():
+        if isinstance(n, dict) and n.get("class_type") == "UNETLoader":
+            n["class_type"], n["inputs"] = "UnetLoaderGGUF", {"unet_name": "model.gguf"}
+
+
 MODEL_LOADER = re.compile(r"^(UNETLoader|UnetLoaderGGUF\w*|CheckpointLoader\w*|ImageOnlyCheckpointLoader)$")
 CLIP_LOADER = re.compile(r"^(CLIPLoader\w*|DualCLIPLoader\w*|TripleCLIPLoader|QuadrupleCLIPLoader)$")
 
@@ -873,6 +885,7 @@ def handler(job):
 
     # Extract validated data
     workflow = validated_data["workflow"]
+    use_gguf_model(workflow)
     baked, not_baked, lora_error = pick_baked(baked_loras(), job_input.get("baked_loras"))
     if lora_error:
         return {"error": lora_error}
