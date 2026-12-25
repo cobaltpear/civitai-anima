@@ -82,7 +82,7 @@ else:
 base, kind = version.get("baseModel", ""), version.get("model", {}).get("type", "")
 print(f"Civitai: {version.get('model', {}).get('name')} — {version.get('name')} (version {version['id']}, {base}, {kind})")
 if kind != "Checkpoint": fail(f"this is a {kind}, not a Checkpoint")
-if base != 'Anima': fail(f"this is a {base} model — this worker takes Anima models (base model Anima on Civitai)")
+if base not in ('Anima', 'Anima Turbo'): fail(f"this is a {base} model — this worker takes Anima and Anima Turbo models (base model Anima or Anima Turbo on Civitai)")
 files = usable(version)
 if not files: fail("this version has no model file the worker loads (.safetensors or .gguf; NF4 is not taken yet) — pick another version")
 f = min(files, key=rank)

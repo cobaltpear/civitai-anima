@@ -6,7 +6,7 @@ A ready-to-build [RunPod Serverless](https://runpod.io?ref=qpguwapm) worker for 
 
 ## What it takes
 
-- A **Checkpoint** whose base model is Anima. FLUX, SDXL, video models, LoRAs and others are refused at build time with a clear message — they need a different workflow.
+- A **Checkpoint** whose base model is Anima or Anima Turbo. FLUX, SDXL, video models, LoRAs and others are refused at build time with a clear message — they need a different workflow.
 - A .safetensors file (full precision, FP8, INT8 or NVFP4) or a .gguf file (loaded with the ComfyUI-GGUF node); NF4 files are skipped. It takes the smallest plain file (BF16, FP16 or FP8) first, then INT8, then the best GGUF, and NVFP4 only when the version has nothing else (it needs an RTX 50-series or B200-class GPU), and only if its tensors are an Anima model's. It is checked by SHA-256 against Civitai and saved as `diffusion_models/model.safetensors`; `model.json` next to it records which model and version it is.
 - On Hugging Face: a repo with a single-file model (a `.safetensors` of the whole Anima model at its top). A file deeper in the repo needs a link to that file. A gated repo needs `HF_TOKEN=<a Read token>` in `civitai.env`. Link a file (`…/blob/main/<file>`) to pick one.
 
@@ -93,7 +93,7 @@ To rebuild: commit any change to the `main` branch of your copy — RunPod build
 
 ## Use it
 
-Any client that sends ComfyUI API-format workflows to RunPod works. `pack.json` in this repo holds Anima's official workflow (er_sde, simple, 30 steps, CFG 4, with a negative prompt) and tells a client where the prompt, seed and size go (format `pack/1`, engine `comfyui`).
+Any client that sends ComfyUI API-format workflows to RunPod works. `pack.json` in this repo holds Anima's official workflow (er_sde, simple, 30 steps, CFG 4, with a negative prompt) — an Anima Turbo model wants 8 steps, CFG 1, euler, simple (Cobalt Pear sets these from the model's example pictures) and tells a client where the prompt, seed and size go (format `pack/1`, engine `comfyui`).
 
 Raw request:
 
